@@ -17,6 +17,7 @@ use App\Services\AutomacaoPagBankService;
 use App\Services\HierarquiaService;
 use App\Services\KycDocumentoSyncService;
 use App\Services\KycInicializacaoService;
+use App\Services\EmailPlataformaService;
 use App\Services\LiberacaoEstabelecimentoService;
 use App\Services\LogService;
 use App\Services\MarketplacePlanoService;
@@ -217,10 +218,12 @@ class EstabelecimentoController extends Controller
     ) {
         $this->autorizarMutacaoEstabelecimento();
 
+        $modoCadastro = 'completo';
         if (UsuarioComercial::deveEscolherModoCadastro()) {
             $request->validate([
                 'modo_cadastro' => ['required', 'in:completo,apenas_dados'],
             ]);
+            $modoCadastro = $request->string('modo_cadastro')->toString();
         }
 
         $dados = $this->validar($request);
@@ -251,8 +254,18 @@ class EstabelecimentoController extends Controller
             );
         }
 
+        if ($modoCadastro === 'apenas_dados') {
+            return redirect()
+                ->to(route('estabelecimentos.show', $estabelecimento).'#documentos')
+                ->with('status', 'Estabelecimento cadastrado. O link para enviar documentos e assinar o aceite está na aba Documentos. E-mail da plataforma e automação não foram iniciados — você pode acioná-los depois na aba E-mail / Automação.');
+        }
+
+        $avisoEmail = $this->criarEmailPlataformaNoCadastro($estabelecimento);
+        $estabelecimento = $estabelecimento->fresh() ?? $estabelecimento;
+
         if (! MarketplaceCadastro::exigeAssinatura($estabelecimento)) {
             [$extra, $aviso] = app(LiberacaoEstabelecimentoService::class)->liberar($estabelecimento);
+            $aviso = $aviso ?: $avisoEmail;
             $redirect = redirect()
                 ->to(route('estabelecimentos.show', $estabelecimento).'#documentos')
                 ->with('status', 'Estabelecimento cadastrado e aprovado. O e-mail da plataforma e o cadastro na PagBank foram iniciados.'.$extra);
@@ -260,9 +273,42 @@ class EstabelecimentoController extends Controller
             return $aviso ? $redirect->with('aviso', $aviso) : $redirect;
         }
 
-        return redirect()
-            ->to(route('estabelecimentos.show', $estabelecimento).'#documentos')
-            ->with('status', 'Estabelecimento cadastrado. Ele será aprovado e enviado à PagBank quando os documentos forem enviados e a assinatura for concluída.');
+        $redirect = redirect()
+            ->to(route('estabelecimentos.show', $estabelecimento).(filled($estabelecimento->webmail_email) ? '#email-plataforma' : '#documentos'))
+            ->with(
+                'status',
+                filled($estabelecimento->webmail_email)
+                    ? 'Estabelecimento cadastrado e e-mail da plataforma criado. Ele será aprovado e enviado à PagBank quando os documentos forem enviados e a assinatura for concluída.'
+                    : 'Estabelecimento cadastrado. Não foi possível criar o e-mail da plataforma automaticamente — crie na aba E-mail. A PagBank começa após documentos e assinatura.'
+            );
+
+        return $avisoEmail ? $redirect->with('aviso', $avisoEmail) : $redirect;
+    }
+
+    /**
+     * Cria o e-mail @express.app.br no cadastro completo.
+     * Retorna aviso para o admin quando o username já existe ou a criação falha.
+     */
+    private function criarEmailPlataformaNoCadastro(Estabelecimento $estabelecimento): ?string
+    {
+        if (! config('directadmin.criar_email_ao_habilitar', true) || blank($estabelecimento->email)) {
+            return null;
+        }
+
+        if (filled($estabelecimento->webmail_email)) {
+            return null;
+        }
+
+        try {
+            $ocupado = app(EmailPlataformaService::class)->provisionarAutomatico($estabelecimento);
+            if ($ocupado !== null) {
+                return "O username \"{$ocupado}\" já existe no servidor de e-mail ou a criação falhou. Defina o e-mail da plataforma manualmente na aba E-mail.";
+            }
+        } catch (\Throwable) {
+            return 'Não foi possível criar o e-mail da plataforma automaticamente. Acesse a aba E-mail para tentar novamente.';
+        }
+
+        return null;
     }
 
     public function edit(Request $request, Estabelecimento $estabelecimento)

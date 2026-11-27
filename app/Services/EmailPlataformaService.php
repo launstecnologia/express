@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Estabelecimento;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
 class EmailPlataformaService
@@ -145,7 +146,13 @@ class EmailPlataformaService
 
         try {
             $this->provisionar($estabelecimento, $username);
-        } catch (\Throwable) {
+        } catch (\Throwable $e) {
+            Log::warning('Falha ao provisionar e-mail da plataforma automaticamente', [
+                'estabelecimento_id' => $estabelecimento->id,
+                'username' => $username,
+                'erro' => $e->getMessage(),
+            ]);
+
             return $username;
         }
 
